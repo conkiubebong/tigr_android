@@ -1,0 +1,289 @@
+# JNI bridge for android-arm64: call any Java API by class, name and signature.
+# Every value that crosses is an int (jobject, jint, jlong, raw float bits).
+
+import mem
+from android.cmem import c_text
+
+
+@extern("C", indirect=True)
+def _call1(f: int, env: int) -> int:
+    pass
+
+@extern("C", indirect=True)
+def _call2(f: int, env: int, a: int) -> int:
+    pass
+
+@extern("C", indirect=True)
+def _call4(f: int, env: int, a: int, b: int, c: int) -> int:
+    pass
+
+@extern("C", indirect=True)
+def _call_str(f: int, env: int, name: int) -> int:
+    pass
+
+@extern("C", indirect=True)
+def _call_member(f: int, env: int, cls: int, name: int, sig: int) -> int:
+    pass
+
+
+@extern("C", indirect=True)
+def _call3(f: int, env: int, a: int, b: int) -> int:
+    pass
+
+
+@extern("C", indirect=True)
+def _call5(f: int, env: int, a: int, b: int, c: int, d: int) -> int:
+    pass
+
+
+class Jni:
+    env: int
+    classes: dict[str, int]
+    members: dict[str, int]
+    args: int                 # scratch jvalue[16]
+    quiet: bool          # report Java errors in the message, print nothing
+
+    def __init__(self):
+        self.env = 0
+        self.classes = {}
+        self.members = {}
+        self.args = 0
+        self.quiet = False
+
+    def fn(self, index: int) -> int:
+        return mem.read_u64(mem.read_u64(self.env) + index * 8)
+
+    def check(self, what: str) -> None:
+        # ExceptionCheck returns a jboolean: only the low byte is defined.
+        if (_call1(self.fn(228), self.env) & 255) != 0:
+            if self.quiet:
+                raise RuntimeError(self._take_exception())
+            _call1(self.fn(16), self.env)      # ExceptionDescribe (to logcat)
+            _call1(self.fn(17), self.env)      # ExceptionClear
+            raise RuntimeError("Java exception in " + what)
+
+    def _take_exception(self) -> str:
+        """Clears the pending exception and returns "SimpleName: message"."""
+        thrown = _call1(self.fn(15), self.env)
+        _call1(self.fn(17), self.env)
+        method = self._member(33, "java/lang/Object", "toString", "()Ljava/lang/String;")
+        described = _call4(self.fn(36), self.env, thrown, method, self._pack([]))
+        if (_call1(self.fn(228), self.env) & 255) != 0 or described == 0:
+            _call1(self.fn(17), self.env)
+            return "Java exception"
+        chars = _call3(self.fn(169), self.env, described, 0)
+        raw: list[u8] = []
+        while mem.read_u8(chars + len(raw)) != 0:
+            raw.append(u8(mem.read_u8(chars + len(raw))))
+        _call3(self.fn(170), self.env, described, chars)
+        text = raw.decode_utf8()
+        colon = text.find(":")
+        head = text[:colon] if colon >= 0 else text
+        dot = head.rfind(".")
+        return text[dot + 1:]
+
+    def global_ref(self, obj: int) -> int:
+        return _call2(self.fn(21), self.env, obj)
+
+    def drop_global(self, obj: int) -> None:
+        if obj != 0:
+            _call2(self.fn(22), self.env, obj)
+
+    def drop_local(self, obj: int) -> None:
+        if obj != 0:
+            _call2(self.fn(23), self.env, obj)
+
+    def cls(self, name: str) -> int:
+        if name in self.classes:
+            return self.classes[name]
+        text = c_text(name)
+        local = _call_str(self.fn(6), self.env, text)
+        mem.free(text)
+        self.check("FindClass " + name)
+        ref = self.global_ref(local)
+        self.drop_local(local)
+        self.classes[name] = ref
+        return ref
+
+    def _member(self, index: int, cls_name: str, name: str, sig: str) -> int:
+        key = str(index) + " " + cls_name + "." + name + sig
+        if key in self.members:
+            return self.members[key]
+        cls = self.cls(cls_name)
+        n = c_text(name)
+        s = c_text(sig)
+        found = _call_member(self.fn(index), self.env, cls, n, s)
+        mem.free(n)
+        mem.free(s)
+        self.check("lookup " + key)
+        self.members[key] = found
+        return found
+
+    def _pack(self, values: list[int]) -> int:
+        if self.args == 0:
+            self.args = mem.alloc(16 * 8)
+        i = 0
+        while i < len(values):
+            word = values[i]
+            mem.write_u64(self.args + i * 8, word)
+            i += 1
+        return self.args
+
+    def _invoke(self, index: int, target: int, method: int, values: list[int], what: str) -> int:
+        packed = self._pack(values)
+        result = _call4(self.fn(index), self.env, target, method, packed)
+        self.check(what)
+        return result
+
+    # instance methods: `cls_name` declares the method, `obj` receives it
+    def call(self, obj: int, cls_name: str, name: str, sig: str, values: list[int]) -> int:
+        return self._invoke(36, obj, self._member(33, cls_name, name, sig), values, name)
+
+    def call_void(self, obj: int, cls_name: str, name: str, sig: str, values: list[int]) -> None:
+        self._invoke(63, obj, self._member(33, cls_name, name, sig), values, name)
+
+    def call_int(self, obj: int, cls_name: str, name: str, sig: str, values: list[int]) -> int:
+        raw = self._invoke(51, obj, self._member(33, cls_name, name, sig), values, name) & 0xFFFFFFFF
+        return raw - 0x100000000 if raw >= 0x80000000 else raw
+
+    def call_bool(self, obj: int, cls_name: str, name: str, sig: str, values: list[int]) -> bool:
+        return (self._invoke(39, obj, self._member(33, cls_name, name, sig), values, name) & 255) != 0
+
+    def call_static(self, cls_name: str, name: str, sig: str, values: list[int]) -> int:
+        method = self._member(113, cls_name, name, sig)
+        return self._invoke(116, self.cls(cls_name), method, values, name)
+
+    def call_static_void(self, cls_name: str, name: str, sig: str, values: list[int]) -> None:
+        method = self._member(113, cls_name, name, sig)
+        self._invoke(143, self.cls(cls_name), method, values, name)
+
+    def call_static_int(self, cls_name: str, name: str, sig: str, values: list[int]) -> int:
+        method = self._member(113, cls_name, name, sig)
+        raw = self._invoke(131, self.cls(cls_name), method, values, name) & 0xFFFFFFFF
+        return raw - 0x100000000 if raw >= 0x80000000 else raw
+
+    def call_static_long(self, cls_name: str, name: str, sig: str, values: list[int]) -> int:
+        method = self._member(113, cls_name, name, sig)
+        return self._invoke(134, self.cls(cls_name), method, values, name)
+
+    def new(self, cls_name: str, sig: str, values: list[int]) -> int:
+        method = self._member(33, cls_name, "<init>", sig)
+        return self._invoke(30, self.cls(cls_name), method, values, "new " + cls_name)
+
+    def call_super(self, obj: int, cls_name: str, name: str, sig: str, values: list[int]) -> None:
+        """`super.name(...)`: the method of `cls_name` itself (CallNonvirtualVoidMethodA)."""
+        method = self._member(33, cls_name, name, sig)
+        packed = self._pack(values)
+        _call5(self.fn(93), self.env, obj, self.cls(cls_name), method, packed)
+        self.check(name)
+
+    # fields
+    def object_field(self, obj: int, cls_name: str, name: str, sig: str) -> int:
+        field = self._member(94, cls_name, name, sig)
+        return _call3(self.fn(95), self.env, obj, field)
+
+    def static_object(self, cls_name: str, name: str, sig: str) -> int:
+        field = self._member(144, cls_name, name, sig)
+        return _call4(self.fn(145), self.env, self.cls(cls_name), field, 0)
+
+    def set_object(self, obj: int, cls_name: str, name: str, sig: str, value: int) -> None:
+        field = self._member(94, cls_name, name, sig)
+        _call4(self.fn(104), self.env, obj, field, value)
+
+    def set_bool(self, obj: int, cls_name: str, name: str, value: bool) -> None:
+        field = self._member(94, cls_name, name, "Z")
+        _call4(self.fn(105), self.env, obj, field, 1 if value else 0)
+
+    def get_long(self, obj: int, cls_name: str, name: str) -> int:
+        field = self._member(94, cls_name, name, "J")
+        return _call3(self.fn(101), self.env, obj, field)
+
+    def call_long(self, obj: int, cls_name: str, name: str, sig: str, values: list[int]) -> int:
+        return self._invoke(54, obj, self._member(33, cls_name, name, sig), values, name)
+
+    def set_int(self, obj: int, cls_name: str, name: str, value: int) -> None:
+        field = self._member(94, cls_name, name, "I")
+        _call4(self.fn(109), self.env, obj, field, value)
+
+    def get_int(self, obj: int, cls_name: str, name: str) -> int:
+        field = self._member(94, cls_name, name, "I")
+        raw = _call3(self.fn(100), self.env, obj, field) & 0xFFFFFFFF
+        return raw - 0x100000000 if raw >= 0x80000000 else raw
+
+    def static_int(self, cls_name: str, name: str) -> int:
+        field = self._member(144, cls_name, name, "I")
+        return _call3(self.fn(150), self.env, self.cls(cls_name), field) & 0xFFFFFFFF
+
+    def new_array(self, cls_name: str, size: int) -> int:
+        """A Java object array of `cls_name`, filled with null."""
+        array = _call4(self.fn(172), self.env, size, self.cls(cls_name), 0)
+        self.check("new array " + cls_name)
+        return array
+
+    def set_element(self, array: int, index: int, value: int) -> None:
+        _call4(self.fn(174), self.env, array, index, value)
+        self.check("array store")
+
+    def element(self, array: int, index: int) -> int:
+        value = _call4(self.fn(173), self.env, array, index, 0)
+        self.check("array load")
+        return value
+
+    def array_length(self, array: int) -> int:
+        return _call2(self.fn(171), self.env, array) & 0xFFFFFFFF
+
+    def new_bytes(self, size: int) -> int:
+        array = _call2(self.fn(176), self.env, size)
+        self.check("NewByteArray")
+        return array
+
+    def set_bytes(self, array: int, data: int, size: int) -> None:
+        _call5(self.fn(208), self.env, array, 0, size, data)
+        self.check("SetByteArrayRegion")
+
+    def new_direct_buffer(self, address: int, size: int) -> int:
+        """A java.nio.ByteBuffer over native memory the caller keeps alive."""
+        buffer = _call3(self.fn(229), self.env, address, size)
+        self.check("NewDirectByteBuffer")
+        return buffer
+
+    def long_array(self, array: int) -> list[int]:
+        count = self.array_length(array)
+        block = mem.alloc(count * 8 + 8)
+        _call5(self.fn(204), self.env, array, 0, count, block)
+        out: list[int] = []
+        for i in range(count):
+            out.append(mem.read_u64(block + i * 8))
+        mem.free(block)
+        return out
+
+    def object_bool(self, obj: int, cls_name: str, name: str) -> bool:
+        field = self._member(94, cls_name, name, "Z")
+        return (_call3(self.fn(96), self.env, obj, field) & 255) != 0
+
+    def direct_address(self, buffer: int) -> int:
+        return _call2(self.fn(230), self.env, buffer)
+
+    def push_frame(self) -> None:
+        """Local references made until pop_frame are released together."""
+        _call2(self.fn(19), self.env, 64)
+
+    def pop_frame(self) -> None:
+        _call2(self.fn(20), self.env, 0)
+
+    def string(self, text: str) -> int:
+        data = c_text(text)
+        ref = _call_str(self.fn(167), self.env, data)
+        mem.free(data)
+        self.check("NewStringUTF")
+        return ref
+
+
+def jfloat(value: float) -> int:
+    """The jvalue bits of a Java float."""
+    block = mem.alloc(8)
+    mem.write_u64(block, 0)
+    mem.write_f32(block, value)
+    bits = mem.read_u32(block)
+    mem.free(block)
+    return bits

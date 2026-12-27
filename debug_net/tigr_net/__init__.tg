@@ -1,0 +1,169 @@
+# The part of tigr_net that DaoMaiUI's view MCP server uses, on Bionic:
+# non-blocking TCP on the loopback. Staged in place of tigr_net for Android
+# debug builds only, until tigr_net itself supports Android.
+
+_AF_INET = 2
+_SOCK_FLAGS = 1 | 0x800 | 0x80000      # stream, non-blocking, close-on-exec
+_ACCEPT_FLAGS = 0x800 | 0x80000
+_EAGAIN = 11
+_MSG_NOSIGNAL = 0x4000
+
+import mem
+
+
+@extern("C", dll="libc.so")
+def socket(domain: i32, kind: i32, protocol: i32) -> i32:
+    pass
+
+@extern("C", dll="libc.so")
+def setsockopt(fd: i32, level: i32, name: i32, value: int, size: u32) -> i32:
+    pass
+
+@extern("C", dll="libc.so")
+def bind(fd: i32, address: int, size: u32) -> i32:
+    pass
+
+@extern("C", dll="libc.so", name="listen")
+def _listen(fd: i32, backlog: i32) -> i32:
+    pass
+
+@extern("C", dll="libc.so")
+def accept4(fd: i32, address: int, size: int, flags: i32) -> i32:
+    pass
+
+@extern("C", dll="libc.so")
+def recv(fd: i32, buf: int, size: usize, flags: i32) -> isize:
+    pass
+
+@extern("C", dll="libc.so")
+def send(fd: i32, buf: int, size: usize, flags: i32) -> isize:
+    pass
+
+@extern("C", dll="libc.so", name="close")
+def _close(fd: i32) -> i32:
+    pass
+
+@extern("C", dll="libc.so")
+def clock_gettime(clock: i32, out: list[int]) -> i32:
+    pass
+
+@extern("C", dll="libc.so")
+def __errno() -> int:
+    pass
+
+
+def _would_block() -> bool:
+    return mem.read_u32(__errno()) == _EAGAIN
+
+
+def now_ms() -> int:
+    stamp: list[int] = [0, 0]
+    clock_gettime(i32(1), stamp)          # CLOCK_MONOTONIC
+    return stamp[0] * 1000 + stamp[1] // 1000000
+
+
+class Conn:
+    fd: int
+    err: int
+
+    def __init__(self, fd: int, err: int):
+        self.fd = fd
+        self.err = err
+
+    def try_read(self, buf: list[u8], off: int, n: int) -> int:
+        """Bytes read; 0 at end of stream; -1 when nothing is there yet."""
+        part = mem.alloc(n)
+        got = int(recv(i32(self.fd), part, usize(n), i32(0)))
+        if got < 0:
+            blocked = _would_block()
+            mem.free(part)
+            return -1 if blocked else 0
+        i = 0
+        while i < got:
+            buf[off + i] = u8(mem.read_u8(part + i))
+            i += 1
+        mem.free(part)
+        return got
+
+    def wait_readable(self, timeout_ms: int) -> int:
+        """0: keep the connection (the next poll reads it)."""
+        return 0
+
+    def try_write(self, buf: list[u8], off: int, n: int) -> int:
+        part = mem.alloc(n)
+        i = 0
+        while i < n:
+            mem.write_u8(part + i, int(buf[off + i]))
+            i += 1
+        sent = int(send(i32(self.fd), part, usize(n), i32(_MSG_NOSIGNAL)))
+        mem.free(part)
+        return sent if sent >= 0 else -1
+
+    def close(self) -> int:
+        if self.fd >= 0:
+            _close(i32(self.fd))
+            self.fd = -1
+        return 0
+
+
+class SockAddr:
+    port: int
+
+    def __init__(self, port: int):
+        self.port = port
+
+
+class Listener:
+    fd: int
+    err: int
+    port: int
+
+    def __init__(self, fd: int, err: int, port: int = 0):
+        self.fd = fd
+        self.err = err
+        self.port = port
+
+    def addr(self) -> SockAddr:
+        return SockAddr(self.port)
+
+    def try_accept(self) -> Conn:
+        fd = int(accept4(i32(self.fd), 0, 0, i32(_ACCEPT_FLAGS)))
+        # not one conditional expression: DaoMai 0.2.50 never frees objects built in one
+        if fd >= 0:
+            return Conn(fd, 0)
+        return Conn(-1, -1)
+
+    def close(self) -> int:
+        if self.fd >= 0:
+            _close(i32(self.fd))
+            self.fd = -1
+        return 0
+
+
+def listen(address: str, backlog: int) -> Listener:
+    """Only "127.0.0.1:PORT": this endpoint must not leave the phone."""
+    parts = address.split(":")
+    if len(parts) != 2 or parts[0] != "127.0.0.1":
+        return Listener(-1, -1)
+    port = int(parts[1])
+    fd = int(socket(i32(_AF_INET), i32(_SOCK_FLAGS), i32(0)))
+    if fd < 0:
+        return Listener(-1, -1)
+    on = mem.alloc(4)
+    mem.write_u32(on, 1)
+    setsockopt(i32(fd), i32(1), i32(2), on, u32(4))       # SOL_SOCKET, SO_REUSEADDR
+    mem.free(on)
+    sa = mem.alloc(16)                    # sockaddr_in, zeroed
+    mem.write_u64(sa, 0)
+    mem.write_u64(sa + 8, 0)
+    mem.write_u8(sa, _AF_INET)
+    mem.write_u8(sa + 2, port >> 8)
+    mem.write_u8(sa + 3, port & 255)
+    mem.write_u8(sa + 4, 127)
+    mem.write_u8(sa + 7, 1)
+    bound = int(bind(i32(fd), sa, u32(16)))
+    mem.free(sa)
+    if bound != 0 or int(_listen(i32(fd), i32(backlog))) != 0:
+        _close(i32(fd))
+        return Listener(-1, -1)
+    return Listener(fd, 0, port)

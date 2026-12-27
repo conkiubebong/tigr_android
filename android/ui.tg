@@ -1,0 +1,396 @@
+# Typed helpers over the framework classes an overlay app needs.
+
+import mem
+from android.jni import Jni, jfloat
+
+OVERLAY_BLUR_BEHIND = 4
+OVERLAY_NOT_FOCUSABLE = 8
+OVERLAY_NOT_TOUCHABLE = 16
+OVERLAY_IN_SCREEN = 256
+OVERLAY_NO_LIMITS = 512
+_TYPE_ACCESSIBILITY_OVERLAY = 2032
+_TRANSLUCENT = -3
+_GRAVITY_TOP_LEFT = 51
+_LP = "android/view/WindowManager$LayoutParams"
+
+
+@extern("C", dll="libjnigraphics.so")
+def AndroidBitmap_getInfo(env: int, bitmap: int, info: int) -> i32:
+    pass
+
+@extern("C", dll="libjnigraphics.so")
+def AndroidBitmap_lockPixels(env: int, bitmap: int, address: list[int]) -> i32:
+    pass
+
+@extern("C", dll="libjnigraphics.so")
+def AndroidBitmap_unlockPixels(env: int, bitmap: int) -> i32:
+    pass
+
+
+def density_permille(jni: Jni, context: int) -> int:
+    resources = jni.call(context, "android/content/Context", "getResources", "()Landroid/content/res/Resources;", [])
+    metrics = jni.call(resources, "android/content/res/Resources", "getDisplayMetrics", "()Landroid/util/DisplayMetrics;", [])
+    return _get_int(jni, metrics, "android/util/DisplayMetrics", "densityDpi") * 1000 // 160
+
+
+def _get_int(jni: Jni, obj: int, cls_name: str, name: str) -> int:
+    field = jni._member(94, cls_name, name, "I")
+    return _read_int(jni.fn(100), jni.env, obj, field) & 0xFFFFFFFF
+
+
+@extern("C", indirect=True)
+def _read_int(f: int, env: int, obj: int, field: int) -> int:
+    pass
+
+
+def sdk_int(jni: Jni) -> int:
+    version = "android/os/Build$VERSION"
+    field = jni._member(144, version, "SDK_INT", "I")
+    return _read_int(jni.fn(150), jni.env, jni.cls(version), field) & 0xFFFFFFFF
+
+
+def safe_area(jni: Jni, context: int) -> list[int]:
+    """[left, top, right, bottom], in screen pixels, of the part of the screen
+    that the status bar, navigation bar and display cutout leave free."""
+    resources = jni.call(context, "android/content/Context", "getResources", "()Landroid/content/res/Resources;", [])
+    if sdk_int(jni) < 30:
+        metrics = jni.call(resources, "android/content/res/Resources", "getDisplayMetrics", "()Landroid/util/DisplayMetrics;", [])
+        width = _get_int(jni, metrics, "android/util/DisplayMetrics", "widthPixels")
+        height = _get_int(jni, metrics, "android/util/DisplayMetrics", "heightPixels")
+        # these metrics already leave out the navigation bar; 24dp is the status bar
+        top = _get_int(jni, metrics, "android/util/DisplayMetrics", "densityDpi") * 24 // 160
+        return [0, top, width, height]
+    name = jni.string("window")
+    manager = jni.call(context, "android/content/Context", "getSystemService", "(Ljava/lang/String;)Ljava/lang/Object;", [name])
+    window = jni.call(manager, "android/view/WindowManager", "getCurrentWindowMetrics", "()Landroid/view/WindowMetrics;", [])
+    bounds = jni.call(window, "android/view/WindowMetrics", "getBounds", "()Landroid/graphics/Rect;", [])
+    insets = jni.call(window, "android/view/WindowMetrics", "getWindowInsets", "()Landroid/view/WindowInsets;", [])
+    types = "android/view/WindowInsets$Type"
+    bars = jni.call_static_int(types, "systemBars", "()I", []) | jni.call_static_int(types, "displayCutout", "()I", [])
+    free = jni.call(insets, "android/view/WindowInsets", "getInsetsIgnoringVisibility", "(I)Landroid/graphics/Insets;", [bars])
+    left = _get_int(jni, free, "android/graphics/Insets", "left")
+    top = _get_int(jni, free, "android/graphics/Insets", "top")
+    right = _get_int(jni, bounds, "android/graphics/Rect", "right") - _get_int(jni, free, "android/graphics/Insets", "right")
+    bottom = _get_int(jni, bounds, "android/graphics/Rect", "bottom") - _get_int(jni, free, "android/graphics/Insets", "bottom")
+    return [left, top, right, bottom]
+
+
+def view_insets(jni: Jni, view: int) -> list[int]:
+    """[left, top, right, bottom] widths of the system bars over an attached view."""
+    insets = jni.call(view, "android/view/View", "getRootWindowInsets", "()Landroid/view/WindowInsets;", [])
+    if insets == 0:
+        return [0, 0, 0, 0]
+    kind = "android/view/WindowInsets"
+    left = jni.call_int(insets, kind, "getSystemWindowInsetLeft", "()I", [])
+    top = jni.call_int(insets, kind, "getSystemWindowInsetTop", "()I", [])
+    right = jni.call_int(insets, kind, "getSystemWindowInsetRight", "()I", [])
+    bottom = jni.call_int(insets, kind, "getSystemWindowInsetBottom", "()I", [])
+    return [left, top, right, bottom]
+
+
+def blur_available(jni: Jni, context: int) -> bool:
+    """Whether the system blurs what is behind a window (Android 12+, not in power saving)."""
+    if sdk_int(jni) < 31:
+        return False
+    name = jni.string("window")
+    manager = jni.call(context, "android/content/Context", "getSystemService", "(Ljava/lang/String;)Ljava/lang/Object;", [name])
+    return jni.call_bool(manager, "android/view/WindowManager", "isCrossWindowBlurEnabled", "()Z", [])
+
+
+def light_system_bars(jni: Jni, activity: int) -> None:
+    """Dark status and navigation bar icons, for a light page."""
+    window = jni.call(activity, "android/app/Activity", "getWindow", "()Landroid/view/Window;", [])
+    decor = jni.call(window, "android/view/Window", "getDecorView", "()Landroid/view/View;", [])
+    jni.call_void(decor, "android/view/View", "setSystemUiVisibility", "(I)V", [0x2000 | 0x10])
+
+
+def fill_canvas(jni: Jni, canvas: int, argb: int) -> None:
+    jni.call_void(canvas, "android/graphics/Canvas", "drawColor", "(I)V", [argb])
+
+
+def files_dir(jni: Jni, context: int) -> str:
+    """The private files folder of the app (created by this call)."""
+    file = jni.call(context, "android/content/Context", "getFilesDir", "()Ljava/io/File;", [])
+    text = jni.call(file, "java/io/File", "getAbsolutePath", "()Ljava/lang/String;", [])
+    return java_text(jni, text)
+
+
+@extern("C", indirect=True)
+def _utf_chars(f: int, env: int, text: int, is_copy: int) -> int:
+    pass
+
+@extern("C", indirect=True)
+def _utf_release(f: int, env: int, text: int, chars: int) -> int:
+    pass
+
+
+def java_text(jni: Jni, text: int) -> str:
+    chars = _utf_chars(jni.fn(169), jni.env, text, 0)
+    n = 0
+    while mem.read_u8(chars + n) != 0:
+        n += 1
+    data: list[u8] = bytearray(n)
+    i = 0
+    while i < n:
+        data[i] = u8(mem.read_u8(chars + i))
+        i += 1
+    _utf_release(jni.fn(170), jni.env, text, chars)
+    return data.decode_utf8(n)
+
+
+class Surface:
+    """A Java Bitmap that receives 0xAARRGGBB pixels."""
+    bitmap: int
+    width: int
+    height: int
+
+    def __init__(self):
+        self.bitmap = 0
+        self.width = 0
+        self.height = 0
+
+    def resize(self, jni: Jni, width: int, height: int) -> None:
+        if self.width == width and self.height == height and self.bitmap != 0:
+            return
+        self.release(jni)
+        config = jni.static_object("android/graphics/Bitmap$Config", "ARGB_8888", "Landroid/graphics/Bitmap$Config;")
+        local = jni.call_static("android/graphics/Bitmap", "createBitmap", "(IILandroid/graphics/Bitmap$Config;)Landroid/graphics/Bitmap;", [width, height, config])
+        self.bitmap = jni.global_ref(local)
+        jni.drop_local(local)
+        self.width = width
+        self.height = height
+
+    def release(self, jni: Jni) -> None:
+        """Free the Java pixels now; the next resize makes a new bitmap."""
+        if self.bitmap == 0:
+            return
+        jni.call_void(self.bitmap, "android/graphics/Bitmap", "recycle", "()V", [])
+        jni.drop_global(self.bitmap)
+        self.bitmap = 0
+        self.width = 0
+        self.height = 0
+
+    def write(self, jni: Jni, pixels: list[int], corner: int, glass_rgb: int = -1, glass_alpha: int = 255) -> None:
+        """Copy width*height pixels; `corner` > 0 rounds the four corners. Pixels of
+        exactly the colour `glass_rgb` become translucent (frosted glass panes)."""
+        info = mem.alloc(20)
+        AndroidBitmap_getInfo(jni.env, self.bitmap, info)
+        stride = mem.read_u32(info + 8)
+        mem.free(info)
+        address: list[int] = [0]
+        if int(AndroidBitmap_lockPixels(jni.env, self.bitmap, address)) != 0:
+            raise RuntimeError("cannot lock bitmap")
+        w = self.width
+        h = self.height
+        glass = 0
+        if glass_rgb >= 0:
+            # Android bitmaps hold premultiplied R, G, B, A bytes
+            red = ((glass_rgb >> 16) & 0xFF) * glass_alpha // 255
+            green = ((glass_rgb >> 8) & 0xFF) * glass_alpha // 255
+            blue = (glass_rgb & 0xFF) * glass_alpha // 255
+            glass = (glass_alpha << 24) | (blue << 16) | (green << 8) | red
+        y = 0
+        while y < h:
+            row = address[0] + y * stride
+            source = y * w
+            x = 0
+            while x < w:
+                value = int(pixels[source + x])
+                if glass_rgb >= 0 and (value & 0xFFFFFF) == glass_rgb:
+                    mem.write_u32(row + x * 4, glass)
+                else:
+                    # Android stores R, G, B, A bytes: swap red and blue, opaque.
+                    mem.write_u32(row + x * 4, 0xFF000000 | (value & 0x0000FF00) | ((value & 0xFF) << 16) | ((value >> 16) & 0xFF))
+                x += 1
+            y += 1
+        if corner > 0:
+            _round(address[0], stride, w, h, min(corner, min(w, h) // 2))
+        AndroidBitmap_unlockPixels(jni.env, self.bitmap)
+
+    def draw(self, jni: Jni, canvas: int, x: int = 0, y: int = 0) -> None:
+        jni.call_void(canvas, "android/graphics/Canvas", "drawBitmap", "(Landroid/graphics/Bitmap;FFLandroid/graphics/Paint;)V", [self.bitmap, jfloat(float(x)), jfloat(float(y)), 0])
+
+
+def _round(base: int, stride: int, w: int, h: int, r: int) -> None:
+    y = 0
+    while y < r:
+        x = 0
+        while x < r:
+            dx = r - x
+            dy = r - y
+            if dx * dx + dy * dy > r * r:
+                mem.write_u32(base + y * stride + x * 4, 0)
+                mem.write_u32(base + y * stride + (w - 1 - x) * 4, 0)
+                mem.write_u32(base + (h - 1 - y) * stride + x * 4, 0)
+                mem.write_u32(base + (h - 1 - y) * stride + (w - 1 - x) * 4, 0)
+            x += 1
+        y += 1
+
+
+@extern("C", indirect=True)
+def _get_ints(f: int, env: int, array: int, start: int, count: int, out: int) -> int:
+    pass
+
+@extern("C", indirect=True)
+def _new_ints(f: int, env: int, count: int) -> int:
+    pass
+
+
+def screen_position(jni: Jni, view: int) -> list[int]:
+    """[x, y] of the top-left corner of a view, in screen pixels."""
+    array = _new_ints(jni.fn(179), jni.env, 2)
+    jni.call_void(view, "android/view/View", "getLocationOnScreen", "([I)V", [array])
+    out = mem.alloc(8)
+    _get_ints(jni.fn(203), jni.env, array, 0, 2, out)
+    jni.drop_local(array)
+    result: list[int] = []
+    i = 0
+    while i < 2:
+        value = mem.read_u32(out + i * 4)
+        result.append(value - 0x100000000 if value >= 0x80000000 else value)
+        i += 1
+    mem.free(out)
+    return result
+
+
+def view_size(jni: Jni, view: int) -> list[int]:
+    w = jni.call_int(view, "android/view/View", "getWidth", "()I", [])
+    h = jni.call_int(view, "android/view/View", "getHeight", "()I", [])
+    return [w, h]
+
+
+def uptime_ms(jni: Jni) -> int:
+    return jni.call_static_long("android/os/SystemClock", "uptimeMillis", "()J", [])
+
+
+def new_view(jni: Jni, context: int, view_id: int) -> int:
+    local = jni.new("dev/tigr/stub/TigrView", "(Landroid/content/Context;I)V", [context, view_id])
+    ref = jni.global_ref(local)
+    jni.drop_local(local)
+    return ref
+
+
+def set_visible(jni: Jni, view: int, visible: bool) -> None:
+    """An invisible view draws nothing and takes no touches."""
+    jni.call_void(view, "android/view/View", "setVisibility", "(I)V", [0 if visible else 4])
+
+
+def invalidate(jni: Jni, view: int) -> None:
+    jni.call_void(view, "android/view/View", "invalidate", "()V", [])
+
+
+class OverlayWindow:
+    """A view floating above other apps (needs an accessibility service)."""
+    view: int
+    params: int
+    manager: int
+    x: int
+    y: int
+    width: int
+    height: int
+    flags: int
+    blur: int                   # radius of the blur behind the window, 0 = none
+    shown: bool
+
+    def __init__(self, x: int, y: int, width: int, height: int):
+        self.view = 0
+        self.params = 0
+        self.manager = 0
+        self.x = x
+        self.y = y
+        self.width = width
+        self.height = height
+        self.flags = OVERLAY_NOT_FOCUSABLE | OVERLAY_IN_SCREEN | OVERLAY_NO_LIMITS
+        self.blur = 0
+        self.shown = False
+
+    def _set_blur(self, jni: Jni) -> None:
+        if sdk_int(jni) < 31:
+            return
+        if self.blur > 0:
+            self.flags = self.flags | OVERLAY_BLUR_BEHIND
+        else:
+            self.flags = self.flags & ~OVERLAY_BLUR_BEHIND
+        jni.call_void(self.params, _LP, "setBlurBehindRadius", "(I)V", [self.blur])
+
+    def show(self, jni: Jni, service: int, view_id: int) -> None:
+        name = jni.string("window")
+        manager = jni.call(service, "android/content/Context", "getSystemService", "(Ljava/lang/String;)Ljava/lang/Object;", [name])
+        self.manager = jni.global_ref(manager)
+        params = jni.new(_LP, "(IIIII)V", [self.width, self.height, _TYPE_ACCESSIBILITY_OVERLAY, self.flags, _TRANSLUCENT])
+        self.params = jni.global_ref(params)
+        jni.set_int(self.params, _LP, "gravity", _GRAVITY_TOP_LEFT)
+        jni.set_int(self.params, _LP, "x", self.x)
+        jni.set_int(self.params, _LP, "y", self.y)
+        self.view = new_view(jni, service, view_id)
+        jni.call_void(self.manager, "android/view/WindowManager", "addView", "(Landroid/view/View;Landroid/view/ViewGroup$LayoutParams;)V", [self.view, self.params])
+        self.shown = True
+
+    def apply(self, jni: Jni) -> None:
+        if not self.shown:
+            return
+        jni.set_int(self.params, _LP, "x", self.x)
+        jni.set_int(self.params, _LP, "y", self.y)
+        jni.set_int(self.params, _LP, "width", self.width)
+        jni.set_int(self.params, _LP, "height", self.height)
+        self._set_blur(jni)
+        jni.set_int(self.params, _LP, "flags", self.flags)
+        jni.call_void(self.manager, "android/view/WindowManager", "updateViewLayout", "(Landroid/view/View;Landroid/view/ViewGroup$LayoutParams;)V", [self.view, self.params])
+        invalidate(jni, self.view)
+
+    def hide(self, jni: Jni) -> None:
+        if not self.shown:
+            return
+        self.shown = False
+        jni.call_void(self.manager, "android/view/WindowManager", "removeViewImmediate", "(Landroid/view/View;)V", [self.view])
+        jni.drop_global(self.view)
+        jni.drop_global(self.params)
+        jni.drop_global(self.manager)
+        self.view = 0
+        self.params = 0
+        self.manager = 0
+
+
+class Scheduler:
+    """Delayed calls on the main thread; they arrive at AndroidApp.on_run."""
+    handler: int
+
+    def __init__(self):
+        self.handler = 0
+
+    def post(self, jni: Jni, task_id: int, delay_ms: int) -> None:
+        if self.handler == 0:
+            looper = jni.call_static("android/os/Looper", "getMainLooper", "()Landroid/os/Looper;", [])
+            handler = jni.new("android/os/Handler", "(Landroid/os/Looper;)V", [looper])
+            self.handler = jni.global_ref(handler)
+        task = jni.new("dev/tigr/stub/TigrTask", "(I)V", [task_id])
+        jni.call_bool(self.handler, "android/os/Handler", "postDelayed", "(Ljava/lang/Runnable;J)Z", [task, delay_ms])
+        jni.drop_local(task)
+
+
+def gesture(jni: Jni, service: int, x0: int, y0: int, x1: int, y1: int, duration_ms: int) -> bool:
+    """One finger from (x0, y0) to (x1, y1); equal points make a tap."""
+    path = jni.new("android/graphics/Path", "()V", [])
+    jni.call_void(path, "android/graphics/Path", "moveTo", "(FF)V", [jfloat(float(x0)), jfloat(float(y0))])
+    if x1 != x0 or y1 != y0:
+        jni.call_void(path, "android/graphics/Path", "lineTo", "(FF)V", [jfloat(float(x1)), jfloat(float(y1))])
+    stroke = jni.new("android/accessibilityservice/GestureDescription$StrokeDescription", "(Landroid/graphics/Path;JJ)V", [path, 0, max(1, duration_ms)])
+    builder = jni.new("android/accessibilityservice/GestureDescription$Builder", "()V", [])
+    added = jni.call(builder, "android/accessibilityservice/GestureDescription$Builder", "addStroke", "(Landroid/accessibilityservice/GestureDescription$StrokeDescription;)Landroid/accessibilityservice/GestureDescription$Builder;", [stroke])
+    built = jni.call(builder, "android/accessibilityservice/GestureDescription$Builder", "build", "()Landroid/accessibilityservice/GestureDescription;", [])
+    sent = jni.call_bool(service, "android/accessibilityservice/AccessibilityService", "dispatchGesture", "(Landroid/accessibilityservice/GestureDescription;Landroid/accessibilityservice/AccessibilityService$GestureResultCallback;Landroid/os/Handler;)Z", [built, 0, 0])
+    jni.drop_local(path)
+    jni.drop_local(stroke)
+    jni.drop_local(builder)
+    jni.drop_local(added)
+    jni.drop_local(built)
+    return sent
+
+
+def open_settings(jni: Jni, activity: int, action: str) -> None:
+    intent = jni.new("android/content/Intent", "(Ljava/lang/String;)V", [jni.string(action)])
+    jni.call_void(activity, "android/content/Context", "startActivity", "(Landroid/content/Intent;)V", [intent])
+
+
+def set_content(jni: Jni, activity: int, view: int) -> None:
+    jni.call_void(activity, "android/app/Activity", "setContentView", "(Landroid/view/View;)V", [view])

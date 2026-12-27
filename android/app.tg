@@ -1,0 +1,182 @@
+# Entry points called by the stub classes in dev.tigr.stub. Everything runs on
+# the Android main thread, which is the thread that loaded the library.
+#
+# The library entry declares the single export:
+#
+#     @callback("C")
+#     def JNI_OnLoad(vm: int, reserved: int) -> i32:
+#         return android_load(vm)
+
+import mem
+from android.jni import Jni
+from android.cmem import c_text
+from android.log import log_error
+
+_JNI_VERSION_1_6 = 65542
+
+
+@extern("C", indirect=True)
+def _get_env(f: int, vm: int, out: list[int], version: int) -> i32:
+    pass
+
+@extern("C", indirect=True)
+def _register(f: int, env: int, cls: int, methods: int, count: int) -> i32:
+    pass
+
+
+def android_load(vm: int) -> i32:
+    """Register every native method of dev.tigr.stub.Native."""
+    # No list may be created inside `try`: without reference counting (all targets
+    # but Windows) that turns every list of its type into one that is never freed.
+    try:
+        return _register_natives(vm)
+    except Exception as error:
+        log_error("load: " + str(error))
+        return i32(-1)
+
+
+def _register_natives(vm: int) -> i32:
+    out: list[int] = [0]
+    get_env = mem.read_u64(mem.read_u64(vm) + 6 * 8)
+    if int(_get_env(get_env, vm, out, _JNI_VERSION_1_6)) != 0:
+        return i32(-1)
+    jni = ANDROID.jni
+    jni.env = out[0]
+    names: list[str] = ["activity", "resume", "hidden", "service", "stopped", "draw", "touch", "run"]
+    sigs: list[str] = [
+        "(Landroid/app/Activity;)V", "(Landroid/app/Activity;)V", "(Landroid/app/Activity;)V",
+        "(Landroid/accessibilityservice/AccessibilityService;)V", "()V",
+        "(Landroid/view/View;ILandroid/graphics/Canvas;)V",
+        "(Landroid/view/View;IIIIII)V", "(I)V"]
+    pointers: list[int] = [
+        callback_address(_on_activity), callback_address(_on_resume), callback_address(_on_hidden),
+        callback_address(_on_service), callback_address(_on_stopped),
+        callback_address(_on_draw), callback_address(_on_touch), callback_address(_on_run)]
+    table = mem.alloc(len(names) * 24)
+    i = 0
+    while i < len(names):
+        mem.write_u64(table + i * 24, c_text(names[i]))
+        mem.write_u64(table + i * 24 + 8, c_text(sigs[i]))
+        mem.write_u64(table + i * 24 + 16, pointers[i])
+        i += 1
+    cls = jni.cls("dev/tigr/stub/Native")
+    if int(_register(jni.fn(215), jni.env, cls, table, len(names))) != 0:
+        return i32(-1)
+    return i32(_JNI_VERSION_1_6)
+
+
+class AndroidApp:
+    """Override what you need. `jni` is valid inside these calls only."""
+
+    def on_activity(self, jni: Jni, activity: int) -> None:
+        pass
+
+    def on_resume(self, jni: Jni, activity: int) -> None:
+        pass
+
+    def on_hidden(self, jni: Jni, activity: int) -> None:
+        """The activity left the screen: drop what only drawing it needs."""
+        pass
+
+    def on_service(self, jni: Jni, service: int) -> None:
+        pass
+
+    def on_service_stopped(self, jni: Jni) -> None:
+        pass
+
+    def on_draw(self, jni: Jni, view: int, view_id: int, canvas: int) -> None:
+        pass
+
+    def on_touch(self, jni: Jni, view: int, view_id: int, action: int, x: int, y: int, raw_x: int, raw_y: int) -> None:
+        pass
+
+    def on_run(self, jni: Jni, task_id: int) -> None:
+        pass
+
+
+class AndroidHost:
+    app: AndroidApp
+    jni: Jni
+
+    def __init__(self):
+        self.app = AndroidApp()
+        self.jni = Jni()
+
+
+# The library entry sets the app in its module-level code, with a fresh object:
+#     ANDROID.app = MyApp()
+# (Passing it through a function would borrow it, and then nothing reachable
+# from the app would ever be freed outside Windows.)
+ANDROID = AndroidHost()
+
+
+@callback("C")
+def _on_activity(env: int, cls: int, activity: int) -> None:
+    ANDROID.jni.env = env
+    try:
+        ANDROID.app.on_activity(ANDROID.jni, activity)
+    except Exception as error:
+        log_error("activity: " + str(error))
+
+
+@callback("C")
+def _on_resume(env: int, cls: int, activity: int) -> None:
+    ANDROID.jni.env = env
+    try:
+        ANDROID.app.on_resume(ANDROID.jni, activity)
+    except Exception as error:
+        log_error("resume: " + str(error))
+
+
+@callback("C")
+def _on_hidden(env: int, cls: int, activity: int) -> None:
+    ANDROID.jni.env = env
+    try:
+        ANDROID.app.on_hidden(ANDROID.jni, activity)
+    except Exception as error:
+        log_error("hidden: " + str(error))
+
+
+@callback("C")
+def _on_service(env: int, cls: int, service: int) -> None:
+    ANDROID.jni.env = env
+    try:
+        ANDROID.app.on_service(ANDROID.jni, service)
+    except Exception as error:
+        log_error("service: " + str(error))
+
+
+@callback("C")
+def _on_stopped(env: int, cls: int) -> None:
+    ANDROID.jni.env = env
+    try:
+        ANDROID.app.on_service_stopped(ANDROID.jni)
+    except Exception as error:
+        log_error("stopped: " + str(error))
+
+
+@callback("C")
+def _on_draw(env: int, cls: int, view: int, view_id: i32, canvas: int) -> None:
+    ANDROID.jni.env = env
+    try:
+        ANDROID.app.on_draw(ANDROID.jni, view, int(view_id), canvas)
+    except Exception as error:
+        log_error("draw: " + str(error))
+
+
+@callback("C")
+def _on_touch(env: int, cls: int, view: int, view_id: i32, action: i32, x: i32, y: i32, raw_x: i32, raw_y: i32) -> None:
+    ANDROID.jni.env = env
+    try:
+        ANDROID.app.on_touch(ANDROID.jni, view, int(view_id), int(action), int(x), int(y), int(raw_x), int(raw_y))
+    except Exception as error:
+        log_error("touch: " + str(error))
+
+
+@callback("C")
+def _on_run(env: int, cls: int, task_id: i32) -> None:
+    ANDROID.jni.env = env
+    try:
+        ANDROID.app.on_run(ANDROID.jni, int(task_id))
+    except Exception as error:
+        log_error("run: " + str(error))

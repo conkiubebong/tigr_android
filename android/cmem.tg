@@ -1,0 +1,19 @@
+# C memory for calls into Android.
+#
+# No @extern in an Android program may take a list of narrow integers
+# (list[u8], list[u32], ...): outside Windows the compiler then never frees any
+# list of that type (ownership/ffi.tg, own_ffi_preserve_list_header). Pass
+# addresses instead.
+
+import mem
+
+
+def c_text(text: str) -> int:
+    """A NUL-terminated UTF-8 copy; release it with mem.free."""
+    data: list[u8] = text.encode_utf8z()
+    block = mem.alloc(len(data))
+    i = 0
+    while i < len(data):
+        mem.write_u8(block + i, int(data[i]))
+        i += 1
+    return block

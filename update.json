@@ -1,0 +1,19 @@
+{
+  "name": "tigr_android",
+  "description": "Android from Tigr: JNI, logcat, assets, overlay windows, gestures and app entry points.",
+  "summary": "JNI bridge to any Java API plus logcat, assets, overlay windows, gestures and accessibility service entry points for android-arm64.",
+  "domain": "android-device",
+  "use_when": "Write an Android app or app_process program in Tigr that calls Java APIs.",
+  "keywords": ["android", "jni", "logcat", "overlay", "accessibility", "gesture", "apk"],
+  "imports": ["android"],
+  "verified_targets": ["android-arm64"],
+  "latest": "v0.1.0",
+  "versions": {
+    "v0.1.0": {
+      "url": "https://github.com/conkiubebong/tigr_android/releases/download/v0.1.0/tigr_android-v0.1.0.zip",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "date": "2026-12-28",
+      "dependencies": {}
+    }
+  }
+}
