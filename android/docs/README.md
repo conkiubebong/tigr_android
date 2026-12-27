@@ -8,6 +8,9 @@
 
 ## Calling Java
 
+The main names can be imported from the package (`from android import Jni,
+log_info, OverlayWindow`) or from their own file, as below.
+
 ```tigr
 from android.jni import Jni
 

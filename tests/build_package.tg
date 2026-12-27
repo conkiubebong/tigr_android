@@ -1,0 +1,7 @@
+# The names android/__init__.tg re-exports must build from the package itself.
+from android import Jni, c_text, log_info, read_asset, OverlayWindow, Scheduler, gesture, AndroidApp, android_load
+
+
+@callback("C")
+def JNI_OnLoad(vm: int, reserved: int) -> i32:
+    return android_load(vm)

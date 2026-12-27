@@ -7,8 +7,10 @@ $stage = Join-Path $root 'work\stage'
 if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
 New-Item -ItemType Directory -Force $stage | Out-Null
 Copy-Item "$root\android" $stage -Recurse
-Copy-Item "$PSScriptRoot\build_android.tg" "$stage\main.tg"
-[IO.File]::WriteAllText("$stage\tigr.toml", "[package]`nname = `"androidcheck`"`nversion = `"0.1.0`"`n`n[[lib]]`nname = `"app`"`npath = `"main.tg`"`n")
-& $Daomai build --manifest-path "$stage\tigr.toml" --lib --target=android-arm64 --release -o "$root\work\libcheck.so"
-if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-"ok   $root\work\libcheck.so"
+foreach ($test in 'build_android', 'build_package') {
+    Copy-Item "$PSScriptRoot\$test.tg" "$stage\main.tg" -Force
+    [IO.File]::WriteAllText("$stage\tigr.toml", "[package]`nname = `"androidcheck`"`nversion = `"0.1.0`"`n`n[[lib]]`nname = `"app`"`npath = `"main.tg`"`n")
+    & $Daomai build --manifest-path "$stage\tigr.toml" --lib --target=android-arm64 --release -o "$root\work\$test.so"
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    "ok   $test"
+}
