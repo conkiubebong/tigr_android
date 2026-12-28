@@ -1,8 +1,8 @@
 # tigr_android
 
 Android from Tigr: JNI, logcat, assets, overlay windows, gestures, activity and
-accessibility service entry points. Android arm64 and armv7. arm64 builds with DaoMai
-0.2.53; armv7 needs a newer one (indirect C calls).
+accessibility service entry points. Android arm64, armv7 and x86_64. arm64 builds with
+DaoMai 0.2.53 or later; armv7 and x86_64 need 0.2.54 or later (indirect C calls).
 
 ## Install
 
@@ -26,7 +26,7 @@ def JNI_OnLoad(vm: usize, reserved: usize) -> i32:
 ```
 
 Build it as a library with `daomai build --manifest-path tigr.toml --lib
---target=android-arm64` or `android-armv7`. See [android/docs](android/docs/README.md).
+--target=android-arm64`, `android-armv7` or `android-x86_64`. See [android/docs](android/docs/README.md).
 
 ## 32-bit and 64-bit
 
