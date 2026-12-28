@@ -1,7 +1,8 @@
 # tigr_android
 
 Android from Tigr: JNI, logcat, assets, overlay windows, gestures, activity and
-accessibility service entry points. Android arm64 only; build with DaoMai 0.2.53.
+accessibility service entry points. Android arm64 and armv7. arm64 builds with DaoMai
+0.2.53; armv7 needs a newer one (indirect C calls).
 
 ## Install
 
@@ -19,13 +20,20 @@ JNI = Jni()
 
 
 @callback("C")
-def JNI_OnLoad(vm: int, reserved: int) -> i32:
+def JNI_OnLoad(vm: usize, reserved: usize) -> i32:
     log_info("loaded")
     return i32(65542)
 ```
 
 Build it as a library with `daomai build --manifest-path tigr.toml --lib
---target=android-arm64`. See [android/docs](android/docs/README.md).
+--target=android-arm64` or `android-armv7`. See [android/docs](android/docs/README.md).
+
+## 32-bit and 64-bit
+
+Tigr `int` is 64 bits, a C pointer is 32 bits on armv7. Handles and addresses stay `int`
+in Tigr code; at a C boundary declare them `usize` and convert with `c_word` and
+`from_word` from `android.cmem`. Do not use `usize(address)`: an arm64 pointer is tagged
+and negative as an `int`. Tables of C pointers are `pointer_bytes()` apart.
 
 ## debug_net
 

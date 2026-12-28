@@ -9,6 +9,7 @@ _EAGAIN = 11
 _MSG_NOSIGNAL = 0x4000
 
 import mem
+from android.cmem import c_word, from_word, read_pointer, pointer_bytes
 
 
 @extern("C", dll="libc.so")
@@ -16,11 +17,11 @@ def socket(domain: i32, kind: i32, protocol: i32) -> i32:
     pass
 
 @extern("C", dll="libc.so")
-def setsockopt(fd: i32, level: i32, name: i32, value: int, size: u32) -> i32:
+def setsockopt(fd: i32, level: i32, name: i32, value: usize, size: u32) -> i32:
     pass
 
 @extern("C", dll="libc.so")
-def bind(fd: i32, address: int, size: u32) -> i32:
+def bind(fd: i32, address: usize, size: u32) -> i32:
     pass
 
 @extern("C", dll="libc.so", name="listen")
@@ -28,15 +29,15 @@ def _listen(fd: i32, backlog: i32) -> i32:
     pass
 
 @extern("C", dll="libc.so")
-def accept4(fd: i32, address: int, size: int, flags: i32) -> i32:
+def accept4(fd: i32, address: usize, size: usize, flags: i32) -> i32:
     pass
 
 @extern("C", dll="libc.so")
-def recv(fd: i32, buf: int, size: usize, flags: i32) -> isize:
+def recv(fd: i32, buf: usize, size: usize, flags: i32) -> isize:
     pass
 
 @extern("C", dll="libc.so")
-def send(fd: i32, buf: int, size: usize, flags: i32) -> isize:
+def send(fd: i32, buf: usize, size: usize, flags: i32) -> isize:
     pass
 
 @extern("C", dll="libc.so", name="close")
@@ -44,22 +45,24 @@ def _close(fd: i32) -> i32:
     pass
 
 @extern("C", dll="libc.so")
-def clock_gettime(clock: i32, out: list[int]) -> i32:
+def clock_gettime(clock: i32, out: usize) -> i32:
     pass
 
 @extern("C", dll="libc.so")
-def __errno() -> int:
+def __errno() -> usize:
     pass
 
 
 def _would_block() -> bool:
-    return mem.read_u32(__errno()) == _EAGAIN
+    return mem.read_u32(from_word(__errno())) == _EAGAIN
 
 
 def now_ms() -> int:
-    stamp: list[int] = [0, 0]
-    clock_gettime(i32(1), stamp)          # CLOCK_MONOTONIC
-    return stamp[0] * 1000 + stamp[1] // 1000000
+    stamp = mem.alloc(16)                 # struct timespec: two C longs
+    clock_gettime(i32(1), c_word(stamp))  # CLOCK_MONOTONIC
+    now = read_pointer(stamp) * 1000 + read_pointer(stamp + pointer_bytes()) // 1000000
+    mem.free(stamp)
+    return now
 
 
 class Conn:
@@ -73,7 +76,7 @@ class Conn:
     def try_read(self, buf: list[u8], off: int, n: int) -> int:
         """Bytes read; 0 at end of stream; -1 when nothing is there yet."""
         part = mem.alloc(n)
-        got = int(recv(i32(self.fd), part, usize(n), i32(0)))
+        got = int(recv(i32(self.fd), c_word(part), usize(n), i32(0)))
         if got < 0:
             blocked = _would_block()
             mem.free(part)
@@ -95,7 +98,7 @@ class Conn:
         while i < n:
             mem.write_u8(part + i, int(buf[off + i]))
             i += 1
-        sent = int(send(i32(self.fd), part, usize(n), i32(_MSG_NOSIGNAL)))
+        sent = int(send(i32(self.fd), c_word(part), usize(n), i32(_MSG_NOSIGNAL)))
         mem.free(part)
         return sent if sent >= 0 else -1
 
@@ -127,7 +130,7 @@ class Listener:
         return SockAddr(self.port)
 
     def try_accept(self) -> Conn:
-        fd = int(accept4(i32(self.fd), 0, 0, i32(_ACCEPT_FLAGS)))
+        fd = int(accept4(i32(self.fd), usize(0), usize(0), i32(_ACCEPT_FLAGS)))
         # not one conditional expression: DaoMai 0.2.50 never frees objects built in one
         if fd >= 0:
             return Conn(fd, 0)
@@ -151,7 +154,7 @@ def listen(address: str, backlog: int) -> Listener:
         return Listener(-1, -1)
     on = mem.alloc(4)
     mem.write_u32(on, 1)
-    setsockopt(i32(fd), i32(1), i32(2), on, u32(4))       # SOL_SOCKET, SO_REUSEADDR
+    setsockopt(i32(fd), i32(1), i32(2), c_word(on), u32(4))       # SOL_SOCKET, SO_REUSEADDR
     mem.free(on)
     sa = mem.alloc(16)                    # sockaddr_in, zeroed
     mem.write_u64(sa, 0)
@@ -161,7 +164,7 @@ def listen(address: str, backlog: int) -> Listener:
     mem.write_u8(sa + 3, port & 255)
     mem.write_u8(sa + 4, 127)
     mem.write_u8(sa + 7, 1)
-    bound = int(bind(i32(fd), sa, u32(16)))
+    bound = int(bind(i32(fd), c_word(sa), u32(16)))
     mem.free(sa)
     if bound != 0 or int(_listen(i32(fd), i32(backlog))) != 0:
         _close(i32(fd))

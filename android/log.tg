@@ -1,17 +1,17 @@
 # Logcat output (tag "tigr").
 
 import mem
-from android.cmem import c_text
+from android.cmem import c_text, c_word
 
 @extern("C", dll="liblog.so")
-def __android_log_write(priority: i32, tag: int, text: int) -> i32:
+def __android_log_write(priority: i32, tag: usize, text: usize) -> i32:
     pass
 
 
 def _write(priority: int, message: str) -> None:
     tag = c_text("tigr")
     text = c_text(message)
-    __android_log_write(i32(priority), tag, text)
+    __android_log_write(i32(priority), c_word(tag), c_word(text))
     mem.free(tag)
     mem.free(text)
 

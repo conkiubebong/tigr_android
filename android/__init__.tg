@@ -1,10 +1,10 @@
-"""Android from Tigr, arm64 only.
+"""Android from Tigr, arm64 and ARMv7.
 
 The main names are here (`from android import Jni, log_info`); each also lives
 in its own file (`from android.jni import Jni`)."""
 
 from .jni import Jni, jfloat
-from .cmem import c_text
+from .cmem import c_text, c_word, from_word, pointer_bytes, read_pointer, write_pointer
 from .log import log_info, log_error
 from .assets import read_asset
 from .ui import OverlayWindow, Scheduler, Surface, gesture, open_settings, set_content, new_view, set_visible, invalidate

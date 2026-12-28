@@ -2,44 +2,44 @@
 
 import mem
 from android.jni import Jni
-from android.cmem import c_text
+from android.cmem import c_text, c_word, from_word
 
 _BUFFER_MODE = 3
 
 
 @extern("C", dll="libandroid.so")
-def AAssetManager_fromJava(env: int, manager: int) -> int:
+def AAssetManager_fromJava(env: usize, manager: usize) -> usize:
     pass
 
 @extern("C", dll="libandroid.so")
-def AAssetManager_open(manager: int, name: int, mode: i32) -> int:
+def AAssetManager_open(manager: usize, name: usize, mode: i32) -> usize:
     pass
 
 @extern("C", dll="libandroid.so")
-def AAsset_getLength64(asset: int) -> int:
+def AAsset_getLength64(asset: usize) -> i64:
     pass
 
 @extern("C", dll="libandroid.so")
-def AAsset_getBuffer(asset: int) -> int:
+def AAsset_getBuffer(asset: usize) -> usize:
     pass
 
 @extern("C", dll="libandroid.so")
-def AAsset_close(asset: int) -> None:
+def AAsset_close(asset: usize) -> None:
     pass
 
 
 def read_asset(jni: Jni, context: int, name: str) -> list[int]:
     """The bytes of an asset, one per element; empty when there is none."""
     manager = jni.call(context, "android/content/Context", "getAssets", "()Landroid/content/res/AssetManager;", [])
-    native = AAssetManager_fromJava(jni.env, manager)
+    native = AAssetManager_fromJava(c_word(jni.env), c_word(manager))
     text = c_text(name)
-    asset = AAssetManager_open(native, text, i32(_BUFFER_MODE))
+    asset = AAssetManager_open(native, c_word(text), i32(_BUFFER_MODE))
     mem.free(text)
     data: list[int] = []
-    if asset == 0:
+    if from_word(asset) == 0:
         return data
-    length = AAsset_getLength64(asset)
-    block = AAsset_getBuffer(asset)
+    length = int(AAsset_getLength64(asset))
+    block = from_word(AAsset_getBuffer(asset))
     if block != 0:
         i = 0
         while i < length:

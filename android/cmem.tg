@@ -8,6 +8,63 @@
 import mem
 
 
+# Addresses, handles and C ints stay `int` in Tigr code and cross the C
+# boundary as one machine word: 32 bits on ARMv7, 64 on ARM64.
+
+def c_word(value: int) -> usize:
+    """`value` as a C word: a pointer, a `size_t` or a C `int`. A negative
+    32-bit value keeps its low half; an ARM64 tagged pointer keeps all bits."""
+    if value < 0 and value >= -2147483648:
+        value += 4294967296
+    return i64(value).wrapping_into(usize)
+
+
+def from_word(value: usize) -> int:
+    """A C word as `int`. A C `int` result arrives zero-extended: mask it, or
+    declare it `i32`, where the sign matters."""
+    return int(value.wrapping_into(i64))
+
+
+@extern("C", dll="libc.so", name="strtoul")
+def _strtoul(text: usize, end: usize, base: i32) -> usize:
+    pass
+
+
+class _Word:
+    size: int
+
+    def __init__(self):
+        self.size = 0
+
+
+_WORD = _Word()
+
+
+def pointer_bytes() -> int:
+    """4 on ARMv7, 8 on ARM64: the width of `unsigned long` in this process."""
+    if _WORD.size == 0:
+        text = c_text("-1")
+        largest = _strtoul(c_word(text), usize(0), i32(10))
+        mem.free(text)
+        _WORD.size = 4 if from_word(largest) == 4294967295 else 8
+    return _WORD.size
+
+
+def read_pointer(address: int) -> int:
+    """The C pointer stored at `address`."""
+    if pointer_bytes() == 4:
+        return mem.read_u32(address)
+    return mem.read_u64(address)
+
+
+def write_pointer(address: int, value: int) -> None:
+    """Store a C pointer at `address`."""
+    if pointer_bytes() == 4:
+        mem.write_u32(address, value)
+    else:
+        mem.write_u64(address, value)
+
+
 def c_text(text: str) -> int:
     """A NUL-terminated UTF-8 copy; release it with mem.free."""
     data: list[u8] = text.encode_utf8z()

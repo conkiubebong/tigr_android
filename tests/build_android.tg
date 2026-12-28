@@ -1,6 +1,6 @@
 # Every file of the module must build into an Android library.
 from android.jni import Jni, jfloat
-from android.cmem import c_text
+from android.cmem import c_text, from_word
 from android.log import log_info
 from android.assets import read_asset
 from android.ui import OverlayWindow, Scheduler
@@ -8,5 +8,5 @@ from android.app import AndroidApp, android_load
 
 
 @callback("C")
-def JNI_OnLoad(vm: int, reserved: int) -> i32:
-    return android_load(vm)
+def JNI_OnLoad(vm: usize, reserved: usize) -> i32:
+    return android_load(from_word(vm))

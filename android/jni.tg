@@ -1,40 +1,80 @@
-# JNI bridge for android-arm64: call any Java API by class, name and signature.
-# Every value that crosses is an int (jobject, jint, jlong, raw float bits).
+# JNI bridge for android-arm64 and android-armv7: call any Java API by class,
+# name and signature. Every value that crosses is an int (jobject, jint, jlong,
+# raw float bits); a jvalue is 8 bytes on both.
 
 import mem
-from android.cmem import c_text
+from android.cmem import c_text, c_word, from_word, pointer_bytes, read_pointer
 
+
+# Each wrapper passes machine words; a jlong result needs its own declaration.
 
 @extern("C", indirect=True)
+def _call1_c(f: int, env: usize) -> usize:
+    pass
+
 def _call1(f: int, env: int) -> int:
-    pass
+    return from_word(_call1_c(f, c_word(env)))
 
 @extern("C", indirect=True)
+def _call2_c(f: int, env: usize, a: usize) -> usize:
+    pass
+
 def _call2(f: int, env: int, a: int) -> int:
-    pass
+    return from_word(_call2_c(f, c_word(env), c_word(a)))
 
 @extern("C", indirect=True)
-def _call4(f: int, env: int, a: int, b: int, c: int) -> int:
+def _call3_c(f: int, env: usize, a: usize, b: usize) -> usize:
     pass
 
-@extern("C", indirect=True)
-def _call_str(f: int, env: int, name: int) -> int:
-    pass
-
-@extern("C", indirect=True)
-def _call_member(f: int, env: int, cls: int, name: int, sig: int) -> int:
-    pass
-
-
-@extern("C", indirect=True)
 def _call3(f: int, env: int, a: int, b: int) -> int:
-    pass
-
+    return from_word(_call3_c(f, c_word(env), c_word(a), c_word(b)))
 
 @extern("C", indirect=True)
-def _call5(f: int, env: int, a: int, b: int, c: int, d: int) -> int:
+def _call4_c(f: int, env: usize, a: usize, b: usize, c: usize) -> usize:
     pass
 
+def _call4(f: int, env: int, a: int, b: int, c: int) -> int:
+    return from_word(_call4_c(f, c_word(env), c_word(a), c_word(b), c_word(c)))
+
+@extern("C", indirect=True)
+def _call5_c(f: int, env: usize, a: usize, b: usize, c: usize, d: usize) -> usize:
+    pass
+
+def _call5(f: int, env: int, a: int, b: int, c: int, d: int) -> int:
+    return from_word(_call5_c(f, c_word(env), c_word(a), c_word(b), c_word(c), c_word(d)))
+
+@extern("C", indirect=True)
+def _call_str_c(f: int, env: usize, name: usize) -> usize:
+    pass
+
+def _call_str(f: int, env: int, name: int) -> int:
+    return from_word(_call_str_c(f, c_word(env), c_word(name)))
+
+@extern("C", indirect=True)
+def _call_member_c(f: int, env: usize, cls: usize, name: usize, sig: usize) -> usize:
+    pass
+
+def _call_member(f: int, env: int, cls: int, name: int, sig: int) -> int:
+    return from_word(_call_member_c(f, c_word(env), c_word(cls), c_word(name), c_word(sig)))
+
+@extern("C", indirect=True)
+def _long3_c(f: int, env: usize, a: usize, b: usize) -> i64:
+    pass
+
+def _long3(f: int, env: int, a: int, b: int) -> int:
+    return int(_long3_c(f, c_word(env), c_word(a), c_word(b)))
+
+@extern("C", indirect=True)
+def _long4_c(f: int, env: usize, a: usize, b: usize, c: usize) -> i64:
+    pass
+
+def _long4(f: int, env: int, a: int, b: int, c: int) -> int:
+    return int(_long4_c(f, c_word(env), c_word(a), c_word(b), c_word(c)))
+
+# NewDirectByteBuffer takes its capacity as a jlong.
+@extern("C", indirect=True)
+def _buffer_c(f: int, env: usize, address: usize, capacity: i64) -> usize:
+    pass
 
 class Jni:
     env: int
@@ -51,7 +91,7 @@ class Jni:
         self.quiet = False
 
     def fn(self, index: int) -> int:
-        return mem.read_u64(mem.read_u64(self.env) + index * 8)
+        return read_pointer(read_pointer(self.env) + index * pointer_bytes())
 
     def check(self, what: str) -> None:
         # ExceptionCheck returns a jboolean: only the low byte is defined.
@@ -135,6 +175,12 @@ class Jni:
         self.check(what)
         return result
 
+    def _invoke_long(self, index: int, target: int, method: int, values: list[int], what: str) -> int:
+        packed = self._pack(values)
+        result = _long4(self.fn(index), self.env, target, method, packed)
+        self.check(what)
+        return result
+
     # instance methods: `cls_name` declares the method, `obj` receives it
     def call(self, obj: int, cls_name: str, name: str, sig: str, values: list[int]) -> int:
         return self._invoke(36, obj, self._member(33, cls_name, name, sig), values, name)
@@ -164,7 +210,7 @@ class Jni:
 
     def call_static_long(self, cls_name: str, name: str, sig: str, values: list[int]) -> int:
         method = self._member(113, cls_name, name, sig)
-        return self._invoke(134, self.cls(cls_name), method, values, name)
+        return self._invoke_long(134, self.cls(cls_name), method, values, name)
 
     def new(self, cls_name: str, sig: str, values: list[int]) -> int:
         method = self._member(33, cls_name, "<init>", sig)
@@ -196,10 +242,10 @@ class Jni:
 
     def get_long(self, obj: int, cls_name: str, name: str) -> int:
         field = self._member(94, cls_name, name, "J")
-        return _call3(self.fn(101), self.env, obj, field)
+        return _long3(self.fn(101), self.env, obj, field)
 
     def call_long(self, obj: int, cls_name: str, name: str, sig: str, values: list[int]) -> int:
-        return self._invoke(54, obj, self._member(33, cls_name, name, sig), values, name)
+        return self._invoke_long(54, obj, self._member(33, cls_name, name, sig), values, name)
 
     def set_int(self, obj: int, cls_name: str, name: str, value: int) -> None:
         field = self._member(94, cls_name, name, "I")
@@ -243,7 +289,7 @@ class Jni:
 
     def new_direct_buffer(self, address: int, size: int) -> int:
         """A java.nio.ByteBuffer over native memory the caller keeps alive."""
-        buffer = _call3(self.fn(229), self.env, address, size)
+        buffer = from_word(_buffer_c(self.fn(229), c_word(self.env), c_word(address), i64(size)))
         self.check("NewDirectByteBuffer")
         return buffer
 

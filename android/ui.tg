@@ -2,6 +2,7 @@
 
 import mem
 from android.jni import Jni, jfloat
+from android.cmem import c_word, from_word
 
 OVERLAY_BLUR_BEHIND = 4
 OVERLAY_NOT_FOCUSABLE = 8
@@ -15,15 +16,15 @@ _LP = "android/view/WindowManager$LayoutParams"
 
 
 @extern("C", dll="libjnigraphics.so")
-def AndroidBitmap_getInfo(env: int, bitmap: int, info: int) -> i32:
+def AndroidBitmap_getInfo(env: usize, bitmap: usize, info: usize) -> i32:
     pass
 
 @extern("C", dll="libjnigraphics.so")
-def AndroidBitmap_lockPixels(env: int, bitmap: int, address: list[int]) -> i32:
+def AndroidBitmap_lockPixels(env: usize, bitmap: usize, address: list[int]) -> i32:
     pass
 
 @extern("C", dll="libjnigraphics.so")
-def AndroidBitmap_unlockPixels(env: int, bitmap: int) -> i32:
+def AndroidBitmap_unlockPixels(env: usize, bitmap: usize) -> i32:
     pass
 
 
@@ -39,8 +40,12 @@ def _get_int(jni: Jni, obj: int, cls_name: str, name: str) -> int:
 
 
 @extern("C", indirect=True)
-def _read_int(f: int, env: int, obj: int, field: int) -> int:
+def _read_int_c(f: int, env: usize, obj: usize, field: usize) -> usize:
     pass
+
+
+def _read_int(f: int, env: int, obj: int, field: int) -> int:
+    return from_word(_read_int_c(f, c_word(env), c_word(obj), c_word(field)))
 
 
 def sdk_int(jni: Jni) -> int:
@@ -116,12 +121,18 @@ def files_dir(jni: Jni, context: int) -> str:
 
 
 @extern("C", indirect=True)
-def _utf_chars(f: int, env: int, text: int, is_copy: int) -> int:
+def _utf_chars_c(f: int, env: usize, text: usize, is_copy: usize) -> usize:
     pass
 
+def _utf_chars(f: int, env: int, text: int, is_copy: int) -> int:
+    return from_word(_utf_chars_c(f, c_word(env), c_word(text), c_word(is_copy)))
+
 @extern("C", indirect=True)
-def _utf_release(f: int, env: int, text: int, chars: int) -> int:
+def _utf_release_c(f: int, env: usize, text: usize, chars: usize) -> None:
     pass
+
+def _utf_release(f: int, env: int, text: int, chars: int) -> None:
+    _utf_release_c(f, c_word(env), c_word(text), c_word(chars))
 
 
 def java_text(jni: Jni, text: int) -> str:
@@ -174,11 +185,11 @@ class Surface:
         """Copy width*height pixels; `corner` > 0 rounds the four corners. Pixels of
         exactly the colour `glass_rgb` become translucent (frosted glass panes)."""
         info = mem.alloc(20)
-        AndroidBitmap_getInfo(jni.env, self.bitmap, info)
+        AndroidBitmap_getInfo(c_word(jni.env), c_word(self.bitmap), c_word(info))
         stride = mem.read_u32(info + 8)
         mem.free(info)
         address: list[int] = [0]
-        if int(AndroidBitmap_lockPixels(jni.env, self.bitmap, address)) != 0:
+        if int(AndroidBitmap_lockPixels(c_word(jni.env), c_word(self.bitmap), address)) != 0:
             raise RuntimeError("cannot lock bitmap")
         w = self.width
         h = self.height
@@ -205,7 +216,7 @@ class Surface:
             y += 1
         if corner > 0:
             _round(address[0], stride, w, h, min(corner, min(w, h) // 2))
-        AndroidBitmap_unlockPixels(jni.env, self.bitmap)
+        AndroidBitmap_unlockPixels(c_word(jni.env), c_word(self.bitmap))
 
     def draw(self, jni: Jni, canvas: int, x: int = 0, y: int = 0) -> None:
         jni.call_void(canvas, "android/graphics/Canvas", "drawBitmap", "(Landroid/graphics/Bitmap;FFLandroid/graphics/Paint;)V", [self.bitmap, jfloat(float(x)), jfloat(float(y)), 0])
@@ -228,12 +239,18 @@ def _round(base: int, stride: int, w: int, h: int, r: int) -> None:
 
 
 @extern("C", indirect=True)
-def _get_ints(f: int, env: int, array: int, start: int, count: int, out: int) -> int:
+def _get_ints_c(f: int, env: usize, array: usize, start: i32, count: i32, out: usize) -> None:
     pass
 
+def _get_ints(f: int, env: int, array: int, start: int, count: int, out: int) -> None:
+    _get_ints_c(f, c_word(env), c_word(array), i32(start), i32(count), c_word(out))
+
 @extern("C", indirect=True)
-def _new_ints(f: int, env: int, count: int) -> int:
+def _new_ints_c(f: int, env: usize, count: i32) -> usize:
     pass
+
+def _new_ints(f: int, env: int, count: int) -> int:
+    return from_word(_new_ints_c(f, c_word(env), i32(count)))
 
 
 def screen_position(jni: Jni, view: int) -> list[int]:
